@@ -1,0 +1,107 @@
+# PlainCode IDE
+
+**100% Open-Source (MIT), Client-Side, Adaptive PWA IDE** where developers and learners write code in **Plain English or Hinglish** (`agar`, `warna`, `jabtak`, `dikhao`, `kaam`, `list`) and get instant target code + live execution directly inside their browser—with **zero server storage or backend database**.
+
+---
+
+## Core Features
+
+1. **Adaptive Laptop + Mobile PWA (`manifest.json` + `sw.js`)**
+   - **Desktop / Laptop:** VS Code Dark+ 3-pane split layout (`Local Explorer` | `Monaco Editor` | `Translated Code + Live Preview / Output Terminal`) with draggable splitters.
+   - **Mobile (`< 768px`):** Touch-friendly 3-tab layout (`Files` | `Editor` | `Run & Guide`) + sticky **1-Tap Quick Keyword Bar** (`agar`, `warna`, `dikhao`, `jabtak`, `kaam`, `list`, `{ }`, `( )`, `" "`) + PWA **Add to Home Screen** offline support.
+   - **100% Local Device Storage:** Uses **IndexedDB** + Browser **File System Access API** (`Open Local Folder`, `Save to Disk`) with automatic fallback for mobile browsers.
+
+2. **Language-First Selector & Offline Hybrid Transpiler**
+   - Supports 5 target outputs from one editor:
+     - `HTML/CSS/JS Website` (`.html`)
+     - `Python` (`.py`)
+     - `JavaScript` (`.js`)
+     - `C++` (`.cpp`)
+     - `Java` (`.java`)
+   - **100% Offline Transpiler Engine:** Translates Hinglish and Plain English logic deterministically without any API key.
+   - **Optional BYOK AI (`Explain Code`):** Bring your own free **Gemini**, **Groq**, or **OpenRouter** API key (stored strictly in your browser `localStorage`) to get Hinglish explanations of complex code.
+
+3. **In-App Virtual Localhost + Pyodide & JS Sandbox**
+   - **Website Mode:** Compiles PlainCode Website DSL or raw HTML/CSS/JS and bundles workspace `.css`/`.js` files into a browser-internal **Blob URL Virtual Localhost** with **Desktop / Mobile (375px)** viewport toggle, **Auto-Refresh**, and **Fullscreen Modal**.
+   - **Python Mode:** Runs live Python inside WebAssembly via **Pyodide**.
+   - **JavaScript Mode:** Runs JS safely inside an isolated sandboxed iframe.
+   - **1-Click ZIP Export:** Bundles your entire workspace + compiled `dist/` outputs via **JSZip**.
+
+4. **Interactive Language Style Guide + Downloadable PDF**
+   - Dedicated **Language Style Guide** tab with rules for all 5 languages, Hinglish keyword dictionary, live runnable examples, and **5 Common Mistakes** (Wrong vs Right).
+   - **Style Guide PDF** button powered by **jsPDF** (with browser Print-to-PDF fallback offline).
+
+5. **Future MCP-Ready Modular Core (`window.PlainCodeCore`)**
+   - Exposes `listFiles`, `readFile`, `writeFile`, `deleteFile`, `createFolder`, `transpileCode`, `runPreview`, `exportZip`, `getLanguage`, `setLanguage`, and `getVersion` on `window.PlainCodeCore` with a live **MCP Ready** inspector badge in the top bar.
+
+---
+
+## Project Structure
+
+```text
+plaincode/
+├── index.html                  # Adaptive IDE shell + modals
+├── styles.css                  # VS Code Dark+ theme + responsive mobile layout
+├── manifest.json               # PWA manifest
+├── sw.js                       # Offline Service Worker
+├── icons/                      # SVG & PNG PWA icons (192x192, 512x512)
+├── src/
+│   ├── app.js                  # IDE controller, Monaco setup & window.PlainCodeCore
+│   ├── transpiler.js           # Offline Hinglish/Plain English -> 5-language transpiler
+│   ├── storage.js              # IndexedDB + File System Access API local storage
+│   ├── runners.js              # Virtual Localhost Blob URL, Pyodide, JS Sandbox & JSZip
+│   ├── byok.js                 # Browser-only Gemini / Groq / OpenRouter BYOK client
+│   └── guide.js                # Interactive Language Style Guide + jsPDF generator
+├── tests/
+│   └── transpiler.test.mjs     # Node.js unit test suite
+├── LICENSE                     # MIT License
+└── _headers                    # Security & cache headers for static deployment
+```
+
+---
+
+## Local Setup & Development
+
+Because PlainCode IDE is 100% client-side, you do not need any backend server or database. Just serve the folder over HTTP/HTTPS (required for ES modules and Service Worker):
+
+```bash
+git clone https://github.com/ishanttegor7-png/plaincode.git
+cd plaincode
+
+# Option 1: Python
+python3 -m http.server 8080
+
+# Option 2: Node.js
+npx serve .
+```
+
+Open `http://localhost:8080` in Chrome, Edge, or your mobile browser.
+
+### Running Tests
+
+```bash
+node --test tests/transpiler.test.mjs
+```
+
+---
+
+## `window.PlainCodeCore` (MCP-Ready API)
+
+```js
+// Read or modify workspace files programmatically
+await window.PlainCodeCore.listFiles();
+await window.PlainCodeCore.writeFile('scripts/demo.plain', 'dikhao "Hello MCP!"');
+
+// Transpile & run
+const out = window.PlainCodeCore.transpileCode('banau x = 5\ndikhao x * 2', 'python');
+await window.PlainCodeCore.runPreview();
+
+// Export complete workspace ZIP
+await window.PlainCodeCore.exportZip('my-plaincode-app');
+```
+
+---
+
+## License
+
+MIT License — Designed & developed by **Tech Ishant**.
