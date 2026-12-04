@@ -13,7 +13,13 @@ export const KEYWORD_REFERENCE = [
   { plain: 'jabtak x chhota 10 { ... }', meaning: 'While loop', py: 'while x < 10:', js: 'while (x < 10) {', cpp: 'while (x < 10) {' },
   { plain: 'har item mein items { ... }', meaning: 'For-each loop', py: 'for item in items:', js: 'for (const item of items) {', cpp: 'for (const auto& item : items) {' },
   { plain: 'kaam add(a, b) { wapas a + b }', meaning: 'Function + Return', py: 'def add(a, b): return a + b', js: 'function add(a, b) { return a + b; }', cpp: 'auto add(auto a, auto b) { return a + b; }' },
-  { plain: 'aur / ya / nahi / sach / jhooth', meaning: 'Boolean operators & values', py: 'and / or / not / True / False', js: '&& / || / ! / true / false', cpp: '&& / || / ! / true / false' }
+  { plain: 'aur / ya / nahi / sach / jhooth', meaning: 'Boolean operators & values', py: 'and / or / not / True / False', js: '&& / || / ! / true / false', cpp: '&& / || / ! / true / false' },
+  { plain: 'x = 5 rakho / x ko 5 rakho', meaning: 'Natural Hinglish variable', py: 'x = 5', js: 'let x = 5;', cpp: 'int x = 5;' },
+  { plain: "print karo 'hi' / 'hi' dikhao / x print karo", meaning: 'Natural Hinglish print', py: "print('hi')", js: "console.log('hi');", cpp: "cout << 'hi' << endl;" },
+  { plain: "agar x 3 se bada hai to dikhao 'bada'", meaning: 'One-line if (se bada / se chhota / ke barabar)', py: 'if x > 3: print(...)', js: 'if (x > 3) { ... }', cpp: 'if (x > 3) { ... }' },
+  { plain: "warna dikhao 'chhota'", meaning: 'One-line else', py: 'else: print(...)', js: 'else { ... }', cpp: 'else { ... }' },
+  { plain: '1 se 10 tak { dikhao i } / 1 se 5 tak loop chalao aur print karo', meaning: 'Counting loop (i = 1..10)', py: 'for i in range(1, 10 + 1):', js: 'for (let i = 1; i <= 10; i++) {', cpp: 'for (int i = 1; i <= 10; i++) {' },
+  { plain: 'x badhao / x ko 2 se badhao / x ghatao', meaning: 'Increase / decrease', py: 'x += 1 / x += 2 / x -= 1', js: 'x += 1; / x += 2; / x -= 1;', cpp: 'x += 1; / x += 2; / x -= 1;' }
 ];
 
 export const LANGUAGE_GUIDES = {
@@ -26,7 +32,9 @@ export const LANGUAGE_GUIDES = {
       'Use nav: Brand | Link1, Link2 and hero: Heading | Subtext | CTA for top layout.',
       'Group consecutive card: Title | Description | Tag lines to auto-create a responsive CSS grid.',
       'Attach click handlers inline with button: Label -> dikhao "Message" or write logic inside script { ... }.',
-      'Add styles.css or app.js files in the same folder to auto-bundle into Virtual Localhost.'
+      'Add styles.css or app.js files in the same folder to auto-bundle into Virtual Localhost.',
+      "Natural Hinglish also works: ek heading banao 'Namaste', ek button banao 'Click karo', ek paragraph likho '...', ek link banao 'Google' 'https://google.com', ek list banao 'Chai, Samosa', background neela karo, text ka rang safed karo, dark theme karo.",
+      'Colours: neela, laal, hara, peela, kala, safed, narangi, gulabi, baingani, bhura (or English names / #hex). Lines that are not understood show a numbered warning in the terminal.'
     ],
     sample: `page title: Chai & Code Cafe
 theme: light
@@ -47,7 +55,8 @@ footer: Open 8 AM - 11 PM • Designed with PlainCode IDE`
     summary: 'Hinglish and Plain English statements compile to clean PEP-8 indented Python 3 code, executed live via Pyodide WebAssembly.',
     rules: [
       'Use banau / rakho / create for variables (no type annotation needed).',
-      'Wrap blocks with { ... } or end headers with : and indent consistently.',
+      'Wrap blocks with { ... } (even on one line: agar x bada 3 { dikhao "bada hai" }) or end headers with : and indent consistently — braces become proper Python indentation.',
+      "Natural Hinglish works too: x = 5 rakho, agar x 3 se bada hai to print karo 'bada hai', 1 se 10 tak { dikhao i }.",
       'Use list name = [...] and name mein jodo item (or add item to name) to append.',
       'Use puchho("Prompt") for interactive browser prompt() input inside Pyodide.',
       'Functions defined with kaam name(params) { ... } and wapas value map directly to def / return.'
@@ -209,7 +218,10 @@ export function renderStyleGuideHtml(activeTab = 'html') {
           <h3>PlainCode Language Style Guide</h3>
           <p class="guide-sub">Rules, Hinglish/Plain English syntax, and 5 common mistakes for all 5 targets.</p>
         </div>
-        <button id="btn-download-guide-pdf" class="btn btn-primary" type="button">Style Guide PDF</button>
+        <div class="guide-head-actions">
+          <button id="btn-download-guide-pdf" class="btn btn-primary" type="button">Style Guide PDF</button>
+          <button id="btn-close-guide" class="icon-btn" type="button" aria-label="Close Style Guide" title="Close (Esc)">X</button>
+        </div>
       </div>
 
       <div class="guide-tabs">${tabsHtml}</div>

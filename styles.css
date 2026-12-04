@@ -1159,3 +1159,9 @@ html, body {
     border-color: #cccccc;
   }
 }
+
+/* Style Guide header actions (PDF + Close) */
+.guide-head-actions { display: flex; align-items: center; gap: 8px; }
+
+/* Terminal warning-friendly AI fallback button */
+#btn-ai-translate.hidden { display: none; }

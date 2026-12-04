@@ -139,6 +139,48 @@ export async function explainCodeWithBYOK(source, targetCode, targetLang) {
     targetCode.slice(0, 4000)
   ].join('\n');
 
+  return callProvider(cfg, prompt, 900);
+}
+
+/**
+ * Optional AI fallback: rewrites lines the offline transpiler could not understand
+ * into PlainCode lines it does understand. Uses only the user's own saved key.
+ */
+export async function translateLinesWithBYOK(lines, targetLang) {
+  const cfg = loadByokConfig();
+  if (!cfg.apiKey) throw new Error('Pehle "API Keys" mein apni key save karein.');
+  const isWeb = targetLang === 'html';
+  const reference = isWeb
+    ? [
+        'page title: Text | theme: light|dark | accent: #hex',
+        'heading: Text | subheading: Text | text: Paragraph | badge: Text',
+        'nav: Brand | Link1, Link2 | hero: Title | Subtext | CTA',
+        'card: Title | Description | Tag | list: a, b, c | divider | footer: Text',
+        'button: Label -> dikhao "Message"',
+        "ek heading banao 'Text' | ek button banao 'Label' | background neela karo | text ka rang safed karo"
+      ]
+    : [
+        'banau x = 5 | list items = [1, 2] | items mein jodo 3',
+        'dikhao "text", x',
+        'agar x bada 3 { ... } warna agar x barabar 3 { ... } warna { ... }',
+        'jabtak x chhota 10 { ... } | har item mein items { ... } | 1 se 10 tak { dikhao i } | 5 baar { ... }',
+        'kaam add(a, b) { wapas a + b } | aur / ya / nahi / sach / jhooth'
+      ];
+  const prompt = [
+    'You convert free-form Hinglish/English instructions into PlainCode, a tiny beginner language.',
+    `Target: ${targetLang}. Use ONLY this PlainCode syntax:`,
+    ...reference,
+    '',
+    'For each input line, output the equivalent PlainCode line(s). Output only PlainCode, no explanations, no markdown fences.',
+    '',
+    '--- Lines ---',
+    lines.map((l) => `Line ${l.line}: ${l.text}`).join('\n').slice(0, 3000)
+  ].join('\n');
+  const res = await callProvider(cfg, prompt, 600);
+  return { ...res, text: res.text.replace(/^```[a-z]*\n?|```$/gim, '').trim() };
+}
+
+async function callProvider(cfg, prompt, maxTokens) {
   if (cfg.provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
     const res = await fetch(url, {
@@ -146,7 +188,7 @@ export async function explainCodeWithBYOK(source, targetCode, targetLang) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4, maxOutputTokens: 900 }
+        generationConfig: { temperature: 0.4, maxOutputTokens: maxTokens }
       })
     });
     const data = await res.json();
@@ -179,7 +221,7 @@ export async function explainCodeWithBYOK(source, targetCode, targetLang) {
       model: cfg.model,
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.4,
-      max_tokens: 900
+      max_tokens: maxTokens
     })
   });
   const data = await res.json();

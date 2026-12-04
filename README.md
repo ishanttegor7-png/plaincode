@@ -19,7 +19,12 @@
      - `C++` (`.cpp`)
      - `Java` (`.java`)
    - **100% Offline Transpiler Engine:** Translates Hinglish and Plain English logic deterministically without any API key.
-   - **Optional BYOK AI (`Explain Code`):** Bring your own free **Gemini**, **Groq**, or **OpenRouter** API key (stored strictly in your browser `localStorage`) to get Hinglish explanations of complex code.
+   - **Natural Hinglish phrases (v1.1):** Besides the keywords, everyday lines are understood offline:
+     - Website: `ek heading banao 'Namaste'`, `ek button banao 'Click karo'`, `ek paragraph likho '...'`, `ek link banao 'Google' 'https://google.com'`, `ek list banao 'Chai, Samosa'`, `background neela karo`, `text ka rang safed karo`, `dark theme karo` (colours: neela, laal, hara, peela, kala, safed, narangi, gulabi, baingani, bhura, or English / `#hex`).
+     - Python / JS / C++ / Java: `x = 5 rakho`, `x ko 5 rakho`, `print karo 'hi'`, `'hi' dikhao`, `agar x 3 se bada hai to print karo 'bada hai'`, `warna dikhao 'chhota'`, `1 se 10 tak { dikhao i }`, `1 se 5 tak loop chalao aur print karo`, `x badhao`.
+     - One-line brace blocks (`agar x bada 3 { dikhao "bada hai" } warna { ... }`, `kaam add(a, b) { wapas a + b }`) become proper blocks — real indentation in Python.
+   - **Clear warnings:** Any line the transpiler still does not understand is reported in the terminal as `Line N samajh nahi aayi: ... — Try: ...` (and skipped in Python/JS so the rest of the program still runs) instead of failing silently.
+   - **Optional BYOK AI (`Explain Code`):** Bring your own free **Gemini**, **Groq**, or **OpenRouter** API key (stored strictly in your browser `localStorage`) to get Hinglish explanations of complex code. When a key is saved and some lines were not understood, an **AI se translate karo** button suggests PlainCode replacements (never required).
 
 3. **In-App Virtual Localhost + Pyodide & JS Sandbox**
    - **Website Mode:** Compiles PlainCode Website DSL or raw HTML/CSS/JS and bundles workspace `.css`/`.js` files into a browser-internal **Blob URL Virtual Localhost** with **Desktop / Mobile (375px)** viewport toggle, **Auto-Refresh**, and **Fullscreen Modal**.
@@ -53,7 +58,8 @@ plaincode/
 │   ├── byok.js                 # Browser-only Gemini / Groq / OpenRouter BYOK client
 │   └── guide.js                # Interactive Language Style Guide + jsPDF generator
 ├── tests/
-│   └── transpiler.test.mjs     # Node.js unit test suite
+│   ├── transpiler.test.mjs     # Node.js unit test suite
+│   └── natural-hinglish.test.mjs # Natural Hinglish + brace-block tests (runs python3 on Python output)
 ├── LICENSE                     # MIT License
 └── _headers                    # Security & cache headers for static deployment
 ```
@@ -80,7 +86,7 @@ Open `http://localhost:8080` in Chrome, Edge, or your mobile browser.
 ### Running Tests
 
 ```bash
-node --test tests/transpiler.test.mjs
+node --test tests/*.test.mjs
 ```
 
 ---

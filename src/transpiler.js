@@ -134,6 +134,16 @@ function normalizeExpression(rawExpr, targetLang) {
   let expr = String(rawExpr || '').trim();
   if (!expr) return '';
 
+  // Input helper: puchho("msg") / ask("msg") / input("msg") — matched with strings masked
+  expr = withStringsMasked(expr, (m) =>
+    m.replace(/\b(?:puchho|ask)\s*\(([^)]*)\)/gi, (_, inner) => {
+      const promptArg = inner.trim() || '""';
+      if (targetLang === 'python') return `input(${promptArg})`;
+      if (targetLang === 'javascript') return `prompt(${promptArg})`;
+      return `/* input(${promptArg}) */ ""`;
+    })
+  );
+
   return transformOutsideStrings(expr, (chunk) => {
     let s = chunk;
 
@@ -148,10 +158,12 @@ function normalizeExpression(rawExpr, targetLang) {
     s = s.replace(/\bless\s+than\b/gi, '<');
     s = s.replace(/\bse\s+bada\b/gi, '>');
     s = s.replace(/\bse\s+chhota\b/gi, '<');
+    s = s.replace(/\bse\s+chota\b/gi, '<');
     s = s.replace(/\bbarabar\b/gi, '==');
     s = s.replace(/\bequals\b/gi, '==');
     s = s.replace(/\bbada\b/gi, '>');
     s = s.replace(/\bchhota\b/gi, '<');
+    s = s.replace(/\bchota\b/gi, '<');
 
     // Logical & literal keywords
     if (targetLang === 'python') {
@@ -229,12 +241,450 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+/* ==================== Natural Hinglish Preprocessor ==================== */
+
+/** Replaces string literals with placeholder tokens, runs fn, then restores them. */
+function withStringsMasked(text, fn) {
+  const strings = [];
+  let masked = '';
+  let quote = null;
+  let buf = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const prev = i > 0 ? text[i - 1] : '';
+    if (quote) {
+      buf += ch;
+      if (ch === quote && prev !== '\\') {
+        strings.push(buf);
+        masked += `__PCSTR${strings.length - 1}__`;
+        buf = '';
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      buf = ch;
+      continue;
+    }
+    masked += ch;
+  }
+  if (quote) masked += buf; // unterminated string: leave as-is
+  const out = fn(masked);
+  return out.replace(/__PCSTR(\d+)__/g, (_, n) => strings[Number(n)]);
+}
+
+const SOV_GREATER = '(?:bada|badi|bade|zyada|jyada|adhik|greater)';
+const SOV_LESS = '(?:chhota|chhoti|chota|choti|kam|less)';
+const OPERAND = '([\\w.\\[\\]()]+(?:\\s*[-+*/%]\\s*[\\w.\\[\\]()]+)*)';
+
+/**
+ * Turns natural Hinglish comparisons into operator form:
+ *   "x 3 se bada hai"           -> "x > 3"
+ *   "x 3 se bada ya barabar hai" -> "x >= 3"
+ *   "naam 'Ishant' ke barabar hai" -> "naam == 'Ishant'"
+ *   "x even hai"                 -> "x % 2 == 0"
+ * Existing documented forms ("x bada 3", "x barabar 3") are left unchanged.
+ */
+function normalizeCondition(raw) {
+  let cond = String(raw || '').trim().replace(/^\((.*)\)$/, '$1').trim();
+  return withStringsMasked(cond, (c) => {
+    let s = c.trim();
+    // trailing fillers: hai / ho / to / tab / tab tak / then
+    for (let k = 0; k < 3; k++) {
+      s = s.replace(/\s+(?:hai|hain|ho|h|to|tab\s+tak|tab|then)\s*$/i, '').trim();
+    }
+    s = s.replace(new RegExp(`${OPERAND}\\s+${OPERAND}\\s+se\\s+${SOV_GREATER}\\s+(?:ya|or)\\s+barabar(?:\\s+(?:hai|ho))?\\b`, 'gi'), '$1 >= $2');
+    s = s.replace(new RegExp(`${OPERAND}\\s+${OPERAND}\\s+se\\s+${SOV_LESS}\\s+(?:ya|or)\\s+barabar(?:\\s+(?:hai|ho))?\\b`, 'gi'), '$1 <= $2');
+    s = s.replace(new RegExp(`${OPERAND}\\s+${OPERAND}\\s+se\\s+${SOV_GREATER}(?:\\s+(?:hai|ho))?\\b`, 'gi'), '$1 > $2');
+    s = s.replace(new RegExp(`${OPERAND}\\s+${OPERAND}\\s+se\\s+${SOV_LESS}(?:\\s+(?:hai|ho))?\\b`, 'gi'), '$1 < $2');
+    s = s.replace(new RegExp(`${OPERAND}\\s+${OPERAND}\\s+(?:ke|ki|ka)\\s+barabar\\s+nahi(?:\\s+(?:hai|ho))?\\b`, 'gi'), '$1 != $2');
+    s = s.replace(new RegExp(`${OPERAND}\\s+${OPERAND}\\s+(?:ke|ki|ka)\\s+barabar(?:\\s+(?:hai|ho))?\\b`, 'gi'), '$1 == $2');
+    s = s.replace(/([a-zA-Z_]\w*)\s+(?:even|sam|jod)(?:\s+(?:hai|ho))?\b/gi, '$1 % 2 == 0');
+    s = s.replace(/([a-zA-Z_]\w*)\s+(?:odd|visham|ganda)(?:\s+(?:hai|ho))?\b/gi, '$1 % 2 != 0');
+    // "x bada 3 hai" -> drop inner "hai" before aur/ya
+    s = s.replace(/\s+(?:hai|ho)\s+(?=(?:aur|ya|and|or)\b)/gi, ' ');
+    return s.trim();
+  });
+}
+
+/** Finds the first occurrence of a standalone word (outside quotes); returns {index, length} or null. */
+function findWordOutside(text, wordRe) {
+  let masked = '';
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const prev = i > 0 ? text[i - 1] : '';
+    if (quote) {
+      masked += ' ';
+      if (ch === quote && prev !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      masked += ' ';
+      continue;
+    }
+    masked += ch;
+  }
+  const re = new RegExp(`\\s+(?:${wordRe})\\s+`, 'i');
+  const m = re.exec(masked);
+  if (!m) return null;
+  return { index: m.index, length: m[0].length };
+}
+
+const BLOCK_HEADER_RE = /^(?:agar|if|warna|else|elif|nahi\s+to|jabtak|jab\s+tak|while|har|for|repeat|duhrao|\d+\s+baar|kaam|function|define|def)\b/i;
+const RANGE_RE = /^(?:har\s+|for\s+)?(?:([a-zA-Z_]\w*)\s*(?:=|ko|:)?\s+)?(-?[\w.]+)\s+se\s+(-?[\w.]+)\s+tak\b(.*)$/i;
+
+function isRangeLine(text) {
+  const t = text.trim();
+  if (/^(?:dikhao|likho|batao|show|print|display|banau|rakho|create|set|let|var|list|wapas|return|agar|if|jabtak|jab|while|warna|else)\b/i.test(t)) return false;
+  return withStringsMasked(t, (s) => (RANGE_RE.test(s) ? 'Y' : 'N')) === 'Y';
+}
+
+function isBlockHeader(text) {
+  const t = text.trim();
+  return BLOCK_HEADER_RE.test(t) || isRangeLine(t);
+}
+
+/**
+ * Splits inline brace blocks onto separate lines so every target gets real blocks:
+ *   agar x bada 3 { dikhao "hi" } warna { dikhao "no" }
+ * becomes header / body / closing lines. Object/dict literal braces are left alone.
+ */
+function splitInlineBraces(text) {
+  const pieces = [];
+  const stack = [];
+  let seg = '';
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const prev = i > 0 ? text[i - 1] : '';
+    if (quote) {
+      seg += ch;
+      if (ch === quote && prev !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      seg += ch;
+      continue;
+    }
+    if (ch === '{') {
+      const head = seg.trim();
+      const headNoClose = head.replace(/^\}\s*/, '');
+      if (stack.every((k) => k === 'block') && head && isBlockHeader(headNoClose)) {
+        pieces.push(`${head} {`);
+        stack.push('block');
+        seg = '';
+        continue;
+      }
+      stack.push('lit');
+      seg += ch;
+      continue;
+    }
+    if (ch === '}') {
+      const top = stack.length ? stack[stack.length - 1] : 'block';
+      if (top === 'block') {
+        if (seg.trim()) pieces.push(seg.trim().replace(/;$/, ''));
+        stack.pop();
+        // keep "} warna {" together on the next segment
+        seg = '} ';
+        continue;
+      }
+      stack.pop();
+      seg += ch;
+      continue;
+    }
+    if (ch === ';' && stack.every((k) => k === 'block') && stack.length > 0) {
+      if (seg.trim()) pieces.push(seg.trim());
+      seg = '';
+      continue;
+    }
+    seg += ch;
+  }
+  if (seg.trim()) pieces.push(seg.trim());
+  return pieces.length ? pieces : [text.trim()];
+}
+
+const PRINT_VERBS = '(?:print\\s+karo|print\\s+kar\\s+do|print\\s+kro|dikhao|dikha\\s+do|likho|likh\\s+do|batao|bata\\s+do|show\\s+karo|bolo)';
+
+/**
+ * Rewrites one natural Hinglish / English statement into canonical PlainCode.
+ * Returns an array of canonical lines (a header may expand to header + body + "}").
+ */
+function rewriteNaturalLine(text, depth = 0) {
+  let t = text.trim();
+  if (!t || depth > 4) return [t];
+  if (t === '}' || /^(?:\/\/|#)/.test(t)) return [t];
+
+  // Leading "} " (from "} warna {" splitting) is kept and the rest rewritten
+  if (/^\}\s+\S/.test(t)) {
+    const rest = rewriteNaturalLine(t.replace(/^\}\s+/, ''), depth + 1);
+    rest[0] = `} ${rest[0]}`;
+    return rest;
+  }
+
+  let trail = '';
+  if (/\s*\{$/.test(t) && !/=\s*\{$/.test(t)) {
+    trail = ' {';
+    t = t.replace(/\s*\{$/, '').trim();
+  } else if (/:$/.test(t) && isBlockHeader(t)) {
+    trail = ':';
+    t = t.replace(/:$/, '').trim();
+  }
+
+  // filler at the start
+  t = t.replace(/^(?:screen|terminal|console)\s+(?:par|pe|pr|mein|me)\s+/i, '');
+  t = t.replace(/^(?:ab|phir|fir|then)\s+/i, '');
+
+  let m;
+
+  // Inline if / else-if: "agar COND to STMT"
+  m = t.match(/^(agar|if|warna\s+agar|nahi\s+to\s+agar|else\s+if|elif)\s+(.+)$/i);
+  if (m) {
+    const kw = /^(?:agar|if)$/i.test(m[1]) ? 'agar' : 'warna agar';
+    const rest = m[2];
+    const sep = findWordOutside(` ${rest} `, 'to|tab|then|toh');
+    if (sep) {
+      const padded = ` ${rest} `;
+      const cond = padded.slice(0, sep.index).trim();
+      const body = padded.slice(sep.index + sep.length).trim();
+      if (!body) return [`${kw} ${cond}${trail || ' {'}`];
+      return [`${kw} ${cond} {`, ...rewriteNaturalLine(body, depth + 1), '}'];
+    }
+    // Python-style one-liner: "agar x bada 3: dikhao 'hi'"
+    const colonParts = trail ? [] : splitTopLevel(rest, ':');
+    if (colonParts.length >= 2 && colonParts[colonParts.length - 1]) {
+      const cond = colonParts[0];
+      const body = rest.slice(rest.indexOf(':', cond.length) + 1).trim();
+      return [`${kw} ${cond} {`, ...rewriteNaturalLine(body, depth + 1), '}'];
+    }
+    return [`${kw} ${rest}${trail}`];
+  }
+
+  // Inline else: "warna STMT"
+  m = t.match(/^(warna|else|nahi\s+to|varna)(?:\s+(.+))?$/i);
+  if (m) {
+    if (!m[2]) return [`warna${trail}`];
+    return ['warna {', ...rewriteNaturalLine(m[2], depth + 1), '}'];
+  }
+
+  // Counting loop: "1 se 10 tak", "i ko 1 se 10 tak chalao", "har i 1 se 5 tak { ... }"
+  m = isRangeLine(t) ? t.match(RANGE_RE) : null;
+  if (m) {
+    const item = m[1] && !/^(?:har|for|loop)$/i.test(m[1]) ? m[1] : 'i';
+    let rest = (m[4] || '').trim();
+    rest = rest.replace(/^(?:tak\s+)?(?:ek\s+)?(?:loop|ginti|counting)?\s*(?:chalao|chalaao|ghumao|karo|kro|lagao|repeat\s+karo|repeat)?\s*/i, '').trim();
+    rest = rest.replace(/^(?:aur|and|,)\s*/i, '').trim();
+    const header = `for ${item} from ${m[2]} to ${m[3]}`;
+    if (!rest) return [`${header}${trail}`];
+    if (new RegExp(`^${PRINT_VERBS}$`, 'i').test(rest) || /^print$/i.test(rest)) {
+      return [`${header} {`, `dikhao ${item}`, '}'];
+    }
+    return [`${header} {`, ...rewriteNaturalLine(rest, depth + 1), '}'];
+  }
+  m = t.match(/^for\s+([a-zA-Z_]\w*)\s+(?:from\s+)?(\S+)\s+to\s+(\S+)(?:\s+(.+))?$/i);
+  if (m && !/\s(?:in|mein)\s/i.test(t)) {
+    const header = `for ${m[1]} from ${m[2]} to ${m[3]}`;
+    if (!m[4]) return [`${header}${trail}`];
+    return [`${header} {`, ...rewriteNaturalLine(m[4], depth + 1), '}'];
+  }
+
+  // Repeat with inline body: "5 baar dikhao 'hi'"
+  m = t.match(/^(?:duhrao\s+)?(\d+)\s+baar(?:\s+(.+))?$/i);
+  if (m) {
+    let rest = (m[2] || '').replace(/^(?:loop\s+)?(?:chalao|ghumao|karo|duhrao|repeat\s+karo)\s*/i, '').replace(/^(?:aur|and)\s+/i, '').trim();
+    if (!rest) return [`${m[1]} baar${trail}`];
+    return [`${m[1]} baar {`, ...rewriteNaturalLine(rest, depth + 1), '}'];
+  }
+  m = t.match(/^repeat\s+(\d+)\s+times\s+(.+)$/i);
+  if (m) return [`repeat ${m[1]} times {`, ...rewriteNaturalLine(m[2], depth + 1), '}'];
+
+  if (trail) return [`${t}${trail}`];
+
+  // Print: "print karo 'x'", "dikhao karo x", "'x' print karo", "x dikhao"
+  m = t.match(/^(?:print|dikhao|likho|batao|show|display)\s+(?:karo|kro|kar\s+do|do)\s+(.+)$/i);
+  if (m) return [`dikhao ${m[1]}`];
+  m = t.match(new RegExp(`^(.+?)\\s+(?:ko\\s+)?${PRINT_VERBS}$`, 'i'));
+  if (m && !/^(?:dikhao|likho|batao|show|print|display)\b/i.test(t)) return [`dikhao ${m[1]}`];
+  m = t.match(/^(?:print|show|display|say)\s+(?:out\s+)?(.+)$/i);
+  if (m && !/^\(/.test(m[1]) && !/=/.test(m[1].replace(/==|!=|<=|>=/g, ''))) return [`dikhao ${m[1]}`];
+
+  // Variables: "x = 5 rakho", "x ko 5 rakho", "set x to 5", "let x be 5"
+  m = t.match(/^([a-zA-Z_]\w*)\s*=\s*(.+?)\s+(?:rakho|rakh\s+do|banao|banau|set\s+karo|karo|kar\s+do|kro)$/i);
+  if (m) return [`banau ${m[1]} = ${m[2]}`];
+  m = t.match(/^([a-zA-Z_]\w*)\s+(?:ko|ki\s+value|ka\s+value|mein|me)\s+(.+?)\s+(?:rakho|rakh\s+do|set\s+karo|daalo|daal\s+do|kar\s+do|karo|banao)$/i);
+  if (m) return [`banau ${m[1]} = ${m[2]}`];
+  m = t.match(/^(?:ek\s+)?(?:variable\s+)?([a-zA-Z_]\w*)\s+(?:banao|banau)\s+(?:jiski\s+value\s+)?(.+?)(?:\s+(?:ho|hai|rakho))?$/i);
+  if (m && /^(?:-?\d|["'`\[]|sach|jhooth|true|false)/i.test(m[2])) return [`banau ${m[1]} = ${m[2]}`];
+  m = t.match(/^set\s+([a-zA-Z_]\w*)\s+to\s+(.+)$/i);
+  if (m) return [`banau ${m[1]} = ${m[2]}`];
+  m = t.match(/^let\s+([a-zA-Z_]\w*)\s+be\s+(.+)$/i);
+  if (m) return [`banau ${m[1]} = ${m[2]}`];
+
+  // Increment / decrement: "x badhao", "x ko 2 se badhao", "x ghatao"
+  m = t.match(/^([a-zA-Z_]\w*)\s+(?:ko\s+)?(?:(.+?)\s+se\s+)?(?:badhao|badha\s+do|increase\s+karo)$/i);
+  if (m) return [`${m[1]} += ${m[2] || 1}`];
+  m = t.match(/^([a-zA-Z_]\w*)\s+(?:ko\s+)?(?:(.+?)\s+se\s+)?(?:ghatao|ghata\s+do|kam\s+karo|decrease\s+karo)$/i);
+  if (m) return [`${m[1]} -= ${m[2] || 1}`];
+  m = t.match(/^(?:increase|increment)\s+([a-zA-Z_]\w*)(?:\s+by\s+(.+))?$/i);
+  if (m) return [`${m[1]} += ${m[2] || 1}`];
+  m = t.match(/^(?:decrease|decrement)\s+([a-zA-Z_]\w*)(?:\s+by\s+(.+))?$/i);
+  if (m) return [`${m[1]} -= ${m[2] || 1}`];
+
+  // Return: "x wapas karo" / "wapas bhejo x"
+  m = t.match(/^(?:wapas\s+(?:karo|bhejo|do))\s+(.+)$/i);
+  if (m) return [`wapas ${m[1]}`];
+  m = t.match(/^(.+?)\s+wapas\s+(?:karo|bhejo|do)$/i);
+  if (m) return [`wapas ${m[1]}`];
+
+  return [t];
+}
+
+/**
+ * Turns raw source into canonical line entries {text, line, src} that the parser understands.
+ * Indentation is preserved so colon/indent blocks keep working.
+ */
+function preprocessScriptSource(source) {
+  const rawLines = String(source || '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  rawLines.forEach((rawLine, idx) => {
+    const trimmed = rawLine.trim();
+    const indent = rawLine.search(/\S|$/);
+    if (!trimmed) return;
+    if (/^(?:\/\/|#)/.test(trimmed) || /^(?:note|comment)\s*:/i.test(trimmed)) {
+      out.push({ text: rawLine, line: idx + 1, src: trimmed });
+      return;
+    }
+    const pieces = trimmed.includes('{') || trimmed.includes('}') ? splitInlineBraces(trimmed) : [trimmed];
+    let extra = 0;
+    for (const piece of pieces) {
+      for (const canon of rewriteNaturalLine(piece)) {
+        if (!canon) continue;
+        if (/^\}/.test(canon)) extra = Math.max(0, extra - 1);
+        out.push({ text: ' '.repeat(indent + extra * 2) + canon, line: idx + 1, src: trimmed });
+        if (/\{$/.test(canon) && !/=\s*\{$/.test(canon)) extra++;
+      }
+    }
+  });
+  return out;
+}
+
+/* ==================== Unknown-line detection ==================== */
+
+const CODE_KEYWORDS = new Set(
+  'import from as new const let var int float double char bool boolean auto string void return del global nonlocal pass raise assert yield await async lambda not in is and or if else elif for while typeof instanceof delete throw throws try catch except finally class public private protected static final std unsigned signed long short with def function of case default goto struct enum extern using namespace print println printf echo true false null none nullptr undefined this self super extends implements interface package break continue do switch'.split(' ')
+);
+
+/** True when an expression still contains plain words side by side (e.g. "5 rakho", "karo 'hi'"). */
+function looksLikeNaturalText(expr) {
+  let masked = '';
+  withStringsMasked(String(expr || ''), (s) => {
+    masked = s.replace(/__PCSTR\d+__/g, '__PCSTR__');
+    return s;
+  });
+  const tokenRe = /[A-Za-z_]\w*|\d+(?:\.\d+)?|\S/g;
+  const tokens = [];
+  let m;
+  while ((m = tokenRe.exec(masked))) tokens.push({ v: m[0], start: m.index, end: m.index + m[0].length });
+  const isWord = (v) => /^[A-Za-z_]\w*$|^\d/.test(v);
+  for (let i = 1; i < tokens.length; i++) {
+    const a = tokens[i - 1];
+    const b = tokens[i];
+    if (!isWord(a.v) || !isWord(b.v)) continue;
+    if (!/^\s+$/.test(masked.slice(a.end, b.start))) continue;
+    // "obj.method word" – previous char is "." means member access then word: still natural text
+    if (CODE_KEYWORDS.has(a.v.toLowerCase()) || CODE_KEYWORDS.has(b.v.toLowerCase())) continue;
+    return true;
+  }
+  return false;
+}
+
+const SCRIPT_HINT = 'dikhao "text" | banau x = 5 | agar x bada 3 { dikhao "hi" } | 1 se 10 tak { dikhao i }';
+
+/** Walks the AST, turns unknown lines into comments and returns warnings with line numbers. */
+function validateScriptAST(ast, targetLang) {
+  const warnings = [];
+  const seen = new Set();
+  const warn = (n, what) => {
+    const key = `${n.line}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    warnings.push(`Line ${n.line} samajh nahi aayi: "${n.src || what}"${what && n.src && what !== n.src ? ` (${what})` : ''} — Try: ${SCRIPT_HINT}`);
+  };
+  const check = (n, expr) => {
+    if (expr && looksLikeNaturalText(normalizeExpression(expr, targetLang))) warn(n, expr);
+  };
+  const walk = (nodes) => {
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      switch (n.type) {
+        case 'raw':
+          if (looksLikeNaturalText(normalizeExpression(n.raw, targetLang))) {
+            warn(n, n.raw);
+            nodes[i] = { type: 'comment', text: `PlainCode: line ${n.line} samajh nahi aayi -> ${n.raw}`, line: n.line };
+          }
+          break;
+        case 'varDecl':
+        case 'listDecl':
+        case 'assign':
+        case 'append':
+        case 'return':
+          check(n, n.value);
+          break;
+        case 'print':
+          n.args.forEach((a) => check(n, a));
+          break;
+        case 'if':
+        case 'elif':
+        case 'while':
+          check(n, n.condition);
+          break;
+        case 'foreach':
+          check(n, n.iterable);
+          break;
+        case 'range':
+          check(n, n.start);
+          check(n, n.end);
+          break;
+        default:
+          break;
+      }
+      if (n.body) walk(n.body);
+    }
+  };
+  walk(ast.body);
+  return warnings;
+}
+
+/** Index of the ")" matching the "(" at position `open` (quote-aware), or -1. */
+function closingParenIndex(str, open) {
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < str.length; i++) {
+    const ch = str[i];
+    if (quote) {
+      if (ch === quote && str[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
 /**
  * Parses PlainCode script lines into a structured AST of statements and blocks.
  * Supports both `{ ... }` braces and indentation/colon blocks.
  */
 function parseScriptAST(source) {
-  const lines = String(source || '').replace(/\r\n/g, '\n').split('\n');
+  const entries = preprocessScriptSource(source);
+  const lines = entries.map((e) => e.text);
   const root = { type: 'program', body: [] };
   const stack = [{ node: root, indent: -1, brace: false }];
 
@@ -280,7 +730,7 @@ function parseScriptAST(source) {
     // Comments
     if (working.startsWith('//') || working.startsWith('#') || /^note\s*:/i.test(working) || /^comment\s*:/i.test(working)) {
       const text = working.replace(/^(\/\/|#|(?:note|comment)\s*:)\s*/i, '');
-      currentBlock().push({ type: 'comment', text, line: i + 1 });
+      currentBlock().push({ type: 'comment', text, line: entries[i].line, src: entries[i].src });
       continue;
     }
 
@@ -297,7 +747,7 @@ function parseScriptAST(source) {
         name: m[1],
         params: splitTopLevel(m[2]).map((p) => p.trim()).filter(Boolean),
         body: [],
-        line: i + 1
+        line: entries[i].line, src: entries[i].src
       };
       currentBlock().push(fnNode);
       if (opensBrace || opensColon || true) {
@@ -309,7 +759,7 @@ function parseScriptAST(source) {
     // 2. Else If: warna agar / nahi to agar / else if / elif
     m = cleanHeader.match(/^(?:warna\s+agar|nahi\s+to\s+agar|else\s+if|elif)\s+(.+)$/i);
     if (m) {
-      const node = { type: 'elif', condition: m[1].replace(/^\((.*)\)$/, '$1').trim(), body: [], line: i + 1 };
+      const node = { type: 'elif', condition: normalizeCondition(m[1]), body: [], line: entries[i].line, src: entries[i].src };
       currentBlock().push(node);
       stack.push({ node, indent, brace: opensBrace });
       continue;
@@ -317,7 +767,7 @@ function parseScriptAST(source) {
 
     // 3. Else: warna / nahi to / else
     if (/^(?:warna|nahi\s+to|else)$/i.test(cleanHeader)) {
-      const node = { type: 'else', body: [], line: i + 1 };
+      const node = { type: 'else', body: [], line: entries[i].line, src: entries[i].src };
       currentBlock().push(node);
       stack.push({ node, indent, brace: opensBrace });
       continue;
@@ -326,7 +776,7 @@ function parseScriptAST(source) {
     // 4. If: agar / if
     m = cleanHeader.match(/^(?:agar|if)\s+(.+)$/i);
     if (m) {
-      const node = { type: 'if', condition: m[1].replace(/^\((.*)\)$/, '$1').trim(), body: [], line: i + 1 };
+      const node = { type: 'if', condition: normalizeCondition(m[1]), body: [], line: entries[i].line, src: entries[i].src };
       currentBlock().push(node);
       stack.push({ node, indent, brace: opensBrace });
       continue;
@@ -335,7 +785,7 @@ function parseScriptAST(source) {
     // 5. While: jabtak / while
     m = cleanHeader.match(/^(?:jabtak|jab\s+tak|while)\s+(.+)$/i);
     if (m) {
-      const node = { type: 'while', condition: m[1].replace(/^\((.*)\)$/, '$1').trim(), body: [], line: i + 1 };
+      const node = { type: 'while', condition: normalizeCondition(m[1]), body: [], line: entries[i].line, src: entries[i].src };
       currentBlock().push(node);
       stack.push({ node, indent, brace: opensBrace });
       continue;
@@ -345,7 +795,16 @@ function parseScriptAST(source) {
     m = cleanHeader.match(/^(?:repeat\s+(\d+)\s+times|(?:duhrao\s+)?(\d+)\s+baar)$/i);
     if (m) {
       const count = m[1] || m[2];
-      const node = { type: 'repeat', count, body: [], line: i + 1 };
+      const node = { type: 'repeat', count, body: [], line: entries[i].line, src: entries[i].src };
+      currentBlock().push(node);
+      stack.push({ node, indent, brace: opensBrace });
+      continue;
+    }
+
+    // 6b. Counting loop: for i from 1 to 10 (also produced from "1 se 10 tak")
+    m = cleanHeader.match(/^for\s+([a-zA-Z_]\w*)\s+from\s+(.+?)\s+to\s+(.+)$/i);
+    if (m) {
+      const node = { type: 'range', item: m[1], start: m[2].trim(), end: m[3].trim(), body: [], line: entries[i].line, src: entries[i].src };
       currentBlock().push(node);
       stack.push({ node, indent, brace: opensBrace });
       continue;
@@ -354,7 +813,7 @@ function parseScriptAST(source) {
     // 7. For-each: har x mein list / for each x in list / for x in list
     m = cleanHeader.match(/^(?:har|for\s+each|for)\s+([a-zA-Z_]\w*)\s+(?:mein|in)\s+(.+)$/i);
     if (m) {
-      const node = { type: 'foreach', item: m[1], iterable: m[2].trim(), body: [], line: i + 1 };
+      const node = { type: 'foreach', item: m[1], iterable: m[2].trim(), body: [], line: entries[i].line, src: entries[i].src };
       currentBlock().push(node);
       stack.push({ node, indent, brace: opensBrace });
       continue;
@@ -363,74 +822,74 @@ function parseScriptAST(source) {
     // 8. Return: wapas / return
     m = working.match(/^(?:wapas|return)(?:\s+(.*))?$/i);
     if (m) {
-      currentBlock().push({ type: 'return', value: (m[1] || '').replace(/;$/, '').trim(), line: i + 1 });
+      currentBlock().push({ type: 'return', value: (m[1] || '').replace(/;$/, '').trim(), line: entries[i].line, src: entries[i].src });
       continue;
     }
 
     // 9. Break / Continue
     if (/^(?:roko|break);?$/i.test(working)) {
-      currentBlock().push({ type: 'break', line: i + 1 });
+      currentBlock().push({ type: 'break', line: entries[i].line, src: entries[i].src });
       continue;
     }
     if (/^(?:aage\s+badho|continue);?$/i.test(working)) {
-      currentBlock().push({ type: 'continue', line: i + 1 });
+      currentBlock().push({ type: 'continue', line: entries[i].line, src: entries[i].src });
       continue;
     }
 
     // 10. Output: dikhao / likho / batao / show / print / display
-    m = working.match(/^(?:dikhao|likho|batao|show|print|display)\s*\(?(.+?)\)?;?$/i);
-    if (m && !working.includes('=')) {
-      // Handle `dikhao("hi")` vs `dikhao "hi", x`
+    m = working.match(/^(?:dikhao|likho|batao|show|print|display)(?=\s|\(|$)\s*(.*?);?$/i);
+    if (m && !/^\s*(?:\+|-|\*|\/)?=(?!=)/.test(m[1])) {
+      // Handle `dikhao("hi")` vs `dikhao "hi", x` vs `dikhao add(2, 3)`
       let argStr = m[1].trim();
-      if (/^(?:dikhao|likho|batao|show|print|display)\s*\(/i.test(working)) {
-        argStr = working.replace(/^(?:dikhao|likho|batao|show|print|display)\s*\(/i, '').replace(/\);?$/, '').trim();
+      if (argStr.startsWith('(') && closingParenIndex(argStr, 0) === argStr.length - 1) {
+        argStr = argStr.slice(1, -1).trim();
       }
-      currentBlock().push({ type: 'print', args: splitTopLevel(argStr), line: i + 1 });
+      currentBlock().push({ type: 'print', args: splitTopLevel(argStr), line: entries[i].line, src: entries[i].src });
       continue;
     }
 
     // 11. List append: items mein jodo val / add val to items
     m = working.match(/^([a-zA-Z_]\w*)\s+mein\s+jodo\s+(.+?);?$/i);
     if (m) {
-      currentBlock().push({ type: 'append', listName: m[1], value: m[2].trim(), line: i + 1 });
+      currentBlock().push({ type: 'append', listName: m[1], value: m[2].trim(), line: entries[i].line, src: entries[i].src });
       continue;
     }
     m = working.match(/^add\s+(.+?)\s+to\s+([a-zA-Z_]\w*);?$/i);
     if (m) {
-      currentBlock().push({ type: 'append', listName: m[2], value: m[1].trim(), line: i + 1 });
+      currentBlock().push({ type: 'append', listName: m[2], value: m[1].trim(), line: entries[i].line, src: entries[i].src });
       continue;
     }
 
     // 12. List declaration: list items = [1, 2, 3]
     m = working.match(/^list\s+([a-zA-Z_]\w*)\s*=\s*(.+?);?$/i);
     if (m) {
-      currentBlock().push({ type: 'listDecl', name: m[1], value: m[2].trim(), line: i + 1 });
+      currentBlock().push({ type: 'listDecl', name: m[1], value: m[2].trim(), line: entries[i].line, src: entries[i].src });
       continue;
     }
 
     // 13. Variable declaration: banau / rakho / create / set / let / var
     m = working.match(/^(?:banau|rakho|create|set|let|var)\s+([a-zA-Z_]\w*)\s*=\s*(.+?);?$/i);
     if (m) {
-      currentBlock().push({ type: 'varDecl', name: m[1], value: m[2].trim(), line: i + 1 });
+      currentBlock().push({ type: 'varDecl', name: m[1], value: m[2].trim(), line: entries[i].line, src: entries[i].src });
       continue;
     }
 
     // 14. Reassignment or compound assignment: x = x + 1, x += 1
     m = working.match(/^([a-zA-Z_]\w*)\s*(\+=|-=|\*=|\/=|=)\s*(.+?);?$/);
     if (m) {
-      currentBlock().push({ type: 'assign', name: m[1], op: m[2], value: m[3].trim(), line: i + 1 });
+      currentBlock().push({ type: 'assign', name: m[1], op: m[2], value: m[3].trim(), line: entries[i].line, src: entries[i].src });
       continue;
     }
 
     // 15. Function call: call foo(a, b) or foo(a, b)
     m = working.match(/^(?:call\s+)?([a-zA-Z_]\w*\s*\(.*\));?$/i);
     if (m) {
-      currentBlock().push({ type: 'expr', raw: m[1], line: i + 1 });
+      currentBlock().push({ type: 'expr', raw: m[1], line: entries[i].line, src: entries[i].src });
       continue;
     }
 
     // Fallback raw statement
-    currentBlock().push({ type: 'raw', raw: working, line: i + 1 });
+    currentBlock().push({ type: 'raw', raw: working, line: entries[i].line, src: entries[i].src });
   }
 
   return root;
@@ -485,6 +944,10 @@ function emitPython(ast) {
           break;
         case 'repeat':
           lines.push(`${pad}for _i in range(${n.count}):`);
+          emitNodes(n.body, depth + 1);
+          break;
+        case 'range':
+          lines.push(`${pad}for ${n.item} in range(${normalizeExpression(n.start, 'python')}, ${normalizeExpression(n.end, 'python')} + 1):`);
           emitNodes(n.body, depth + 1);
           break;
         case 'foreach':
@@ -576,6 +1039,11 @@ function emitJavaScript(ast) {
           break;
         case 'repeat':
           lines.push(`${pad}for (let _i = 0; _i < ${n.count}; _i++) {`);
+          emitNodes(n.body, depth + 1);
+          lines.push(`${pad}}`);
+          break;
+        case 'range':
+          lines.push(`${pad}for (let ${n.item} = ${normalizeExpression(n.start, 'javascript')}; ${n.item} <= ${normalizeExpression(n.end, 'javascript')}; ${n.item}++) {`);
           emitNodes(n.body, depth + 1);
           lines.push(`${pad}}`);
           break;
@@ -696,6 +1164,11 @@ function emitCpp(ast) {
           break;
         case 'repeat':
           out.push(`${pad}for (int _i = 0; _i < ${n.count}; _i++) {`);
+          out.push(...emitBlock(n.body, depth + 1, new Set(declared)));
+          out.push(`${pad}}`);
+          break;
+        case 'range':
+          out.push(`${pad}for (int ${n.item} = ${normalizeExpression(n.start, 'cpp')}; ${n.item} <= ${normalizeExpression(n.end, 'cpp')}; ${n.item}++) {`);
           out.push(...emitBlock(n.body, depth + 1, new Set(declared)));
           out.push(`${pad}}`);
           break;
@@ -831,6 +1304,11 @@ function emitJava(ast) {
           out.push(...emitBlock(n.body, depth + 1, new Set(declared)));
           out.push(`${pad}}`);
           break;
+        case 'range':
+          out.push(`${pad}for (int ${n.item} = ${normalizeExpression(n.start, 'java')}; ${n.item} <= ${normalizeExpression(n.end, 'java')}; ${n.item}++) {`);
+          out.push(...emitBlock(n.body, depth + 1, new Set(declared)));
+          out.push(`${pad}}`);
+          break;
         case 'foreach':
           out.push(`${pad}for (var ${n.item} : ${normalizeExpression(n.iterable, 'java')}) {`);
           out.push(...emitBlock(n.body, depth + 1, new Set(declared)));
@@ -877,6 +1355,137 @@ function emitJava(ast) {
   return lines.join('\n');
 }
 
+
+/* ==================== Natural Hinglish for Website mode ==================== */
+
+const COLOR_WORDS = {
+  neela: '#2563eb', nila: '#2563eb', neeli: '#2563eb', nili: '#2563eb', blue: '#2563eb',
+  laal: '#dc2626', lal: '#dc2626', red: '#dc2626',
+  hara: '#16a34a', hari: '#16a34a', green: '#16a34a',
+  peela: '#facc15', pila: '#facc15', peeli: '#facc15', pili: '#facc15', yellow: '#facc15',
+  kala: '#111111', kaala: '#111111', kali: '#111111', kaali: '#111111', black: '#111111',
+  safed: '#ffffff', safaid: '#ffffff', white: '#ffffff',
+  narangi: '#f97316', santri: '#f97316', orange: '#f97316',
+  gulabi: '#ec4899', pink: '#ec4899',
+  baingani: '#7c3aed', jamuni: '#7c3aed', purple: '#7c3aed',
+  bhura: '#92400e', brown: '#92400e',
+  sleti: '#6b7280', grey: '#6b7280', gray: '#6b7280',
+  aasmani: '#38bdf8', asmani: '#38bdf8', skyblue: '#38bdf8',
+  sunehra: '#d4a017', golden: '#d4a017', gold: '#d4a017'
+};
+const DARK_COLORS = new Set(['#2563eb', '#dc2626', '#16a34a', '#111111', '#7c3aed', '#92400e', '#6b7280', '#ec4899', '#f97316']);
+
+function findColor(text) {
+  const hex = text.match(/#[0-9a-fA-F]{3,8}\b/);
+  if (hex) return hex[0];
+  const words = text.toLowerCase().replace(/["'`]/g, ' ').split(/[^a-z]+/);
+  for (const w of words) if (COLOR_WORDS[w]) return COLOR_WORDS[w];
+  return null;
+}
+
+function quotedParts(text) {
+  const out = [];
+  const re = /"([^"]*)"|'([^']*)'|`([^`]*)`/g;
+  let m;
+  while ((m = re.exec(text))) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
+const WEB_VERB_RE = /\b(?:banao|banaao|bana\s+do|banado|likho|likh\s+do|dikhao|dikha\s+do|lagao|laga\s+do|daalo|daal\s+do|dalo|jodo|jod\s+do|rakho|karo|kar\s+do|add|create|make|show|put|insert|display)\b/i;
+const WEB_FILLER_RE = /\b(?:ek|a|an|the|naya|nayi|bada|badi|chhota|chhoti|wala|wali|jisme|jis\s+par|par|pe|mein|me|ka|ki|ke|likha\s+ho|likha|hai|ho|with|text|saying|that\s+says|called|named|please|plz)\b/gi;
+
+function leftoverText(text, elementRe) {
+  return text
+    .replace(elementRe, ' ')
+    .replace(WEB_VERB_RE, ' ')
+    .replace(new RegExp(WEB_VERB_RE.source, 'gi'), ' ')
+    .replace(WEB_FILLER_RE, ' ')
+    .replace(/[:\-–]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Understands natural lines such as:
+ *   ek heading banao 'Namaste'   | ek button banao 'Click karo' | background neela karo
+ *   text ka rang safed karo      | ek paragraph likho '...'     | ek link banao 'Google' 'https://google.com'
+ *   ek image lagao 'https://...' | ek list banao 'Chai, Samosa' | dark theme karo | title rakho 'My Site'
+ * Returns an action object or null.
+ */
+function parseNaturalWebLine(t) {
+  const lower = t.toLowerCase();
+  const q = quotedParts(t);
+  const hasVerb = WEB_VERB_RE.test(t);
+  const color = findColor(t.replace(/"[^"]*"|'[^']*'/g, ' '));
+
+  // Theme
+  if (/\b(?:dark|andhera)\s+(?:theme|mode)\b/i.test(t) && !q.length) return { kind: 'theme', value: 'dark' };
+  if (/\b(?:light|ujala)\s+(?:theme|mode)\b/i.test(t) && !q.length) return { kind: 'theme', value: 'light' };
+
+  // Background colour
+  if (/\b(?:background|bg|backgroud|pichhe|peeche|piche)\b/i.test(t) && color) return { kind: 'bg', value: color };
+  // Text colour
+  if (/\b(?:text|font|likhai|akshar|letters?)\b.*\b(?:rang|color|colour)\b|\b(?:rang|color|colour)\b.*\b(?:text|font|likhai|akshar)\b/i.test(t) && color) {
+    return { kind: 'textColor', value: color };
+  }
+  // Button / accent colour
+  if (/\b(?:button|buttons|batan|accent)\b/i.test(t) && /\b(?:rang|color|colour)\b/i.test(t) && color && !q.length) {
+    return { kind: 'accent', value: color };
+  }
+  // Heading colour: "heading laal karo"
+  if (/\b(?:heading|headline)\b/i.test(t) && color && !q.length && /\b(?:karo|kar\s+do|rang|color|colour|banao)\b/i.test(t)) {
+    return { kind: 'headingColor', value: color };
+  }
+
+  if (!hasVerb && !q.length) return null;
+
+  const pick = (re) => (q.length ? q[0] : leftoverText(t, re));
+
+  let re = /\b(?:page\s+title|site\s+ka\s+naam|website\s+ka\s+naam|title)\b/i;
+  if (re.test(t) && !/\b(?:heading|headline)\b/i.test(t)) {
+    const v = pick(re);
+    if (v) return { kind: 'title', value: v };
+  }
+  re = /\b(?:subheading|sub\s+heading|chhoti\s+heading|choti\s+heading|subtitle)\b/i;
+  if (re.test(t)) { const v = pick(re); if (v) return { kind: 'h2', value: v }; }
+  re = /\b(?:heading|headline|shirshak|sirshak|title)\b/i;
+  if (re.test(t)) { const v = pick(re); if (v) return { kind: 'h1', value: v }; }
+  re = /\b(?:button|btn|batan)\b/i;
+  if (re.test(t)) {
+    const label = q[0] || leftoverText(t, re);
+    const msg = q[1] || '';
+    if (label) return { kind: 'button', value: label, message: msg };
+  }
+  re = /\b(?:link|url)\b/i;
+  if (re.test(t)) {
+    const url = (t.match(/https?:\/\/[^\s"'`]+/) || [])[0] || q.find((x) => /^(?:https?:|www\.|#|\/)/i.test(x)) || '#';
+    const label = q.find((x) => x !== url) || url;
+    return { kind: 'link', value: label, href: url.startsWith('www.') ? `https://${url}` : url };
+  }
+  re = /\b(?:image|img|photo|picture|tasveer|tasvir|foto)\b/i;
+  if (re.test(t)) {
+    const url = (t.match(/https?:\/\/[^\s"'`]+/) || [])[0] || q.find((x) => /^(?:https?:|data:|\.?\/)/i.test(x)) || '';
+    const alt = q.find((x) => x !== url) || leftoverText(t.replace(url, ' '), re) || 'Image';
+    return { kind: 'image', value: url, alt };
+  }
+  re = /\b(?:list|suchi|soochi|items)\b/i;
+  if (re.test(t)) {
+    const items = q.length > 1 ? q : splitTopLevel(q[0] || leftoverText(t, re));
+    if (items.length) return { kind: 'list', items };
+  }
+  re = /\b(?:divider|line\s+kheecho|line\s+khicho|separator)\b/i;
+  if (re.test(t)) return { kind: 'divider' };
+  re = /\b(?:footer|neeche\s+wala\s+hissa)\b/i;
+  if (re.test(t)) { const v = pick(re); if (v) return { kind: 'footer', value: v }; }
+  re = /\b(?:paragraph|para|text|line|lekh|vakya|message)\b/i;
+  if (re.test(t)) { const v = pick(re); if (v) return { kind: 'p', value: v }; }
+  re = /\b(?:input|textbox|text\s+box|field)\b/i;
+  if (re.test(t)) { const v = pick(re); if (v) return { kind: 'input', value: v }; }
+  return null;
+}
+
+const WEB_HINT = "heading: Text | ek heading banao 'Text' | ek button banao 'Label' | background neela karo | text: Text";
+
 /**
  * Transpiles PlainCode Website DSL into clean responsive HTML/CSS/JS.
  * Also supports raw HTML passthrough if user writes full HTML directly.
@@ -884,8 +1493,11 @@ function emitJava(ast) {
 function transpileWebsiteDSL(source) {
   const trimmedSource = String(source || '').trim();
   if (/^<!doctype\s+html/i.test(trimmedSource) || /^<html[\s>]/i.test(trimmedSource)) {
-    return trimmedSource;
+    return { html: trimmedSource, warnings: [] };
   }
+  const warnings = [];
+  let bodyBg = '';
+  let bodyColor = '';
 
   const lines = trimmedSource.split('\n');
   let title = 'PlainCode Live App';
@@ -1080,12 +1692,51 @@ function transpileWebsiteDSL(source) {
       continue;
     }
 
+    // Natural Hinglish / English lines ("ek heading banao 'Namaste'", "background neela karo")
+    const nat = t.startsWith('<') ? null : parseNaturalWebLine(t);
+    if (nat) {
+      if (nat.kind === 'theme') { theme = nat.value; continue; }
+      if (nat.kind === 'bg') {
+        bodyBg = nat.value;
+        if (!bodyColor) bodyColor = DARK_COLORS.has(nat.value) ? '#ffffff' : '#18181b';
+        continue;
+      }
+      if (nat.kind === 'textColor') { bodyColor = nat.value; continue; }
+      if (nat.kind === 'accent') { accent = nat.value; continue; }
+      if (nat.kind === 'headingColor') { customCss.push(`    h1, h2, .pc-heading, .pc-subheading { color: ${nat.value}; }`); continue; }
+      if (nat.kind === 'title') { title = nat.value; continue; }
+      flushCards();
+      if (nat.kind === 'h1') bodyBlocks.push(`    <h1 class="pc-heading">${escapeHtml(nat.value)}</h1>`);
+      else if (nat.kind === 'h2') bodyBlocks.push(`    <h2 class="pc-subheading">${escapeHtml(nat.value)}</h2>`);
+      else if (nat.kind === 'p') bodyBlocks.push(`    <p class="pc-text">${escapeHtml(nat.value)}</p>`);
+      else if (nat.kind === 'footer') bodyBlocks.push(`    <footer class="pc-footer">${escapeHtml(nat.value)}</footer>`);
+      else if (nat.kind === 'divider') bodyBlocks.push('    <hr class="pc-divider" />');
+      else if (nat.kind === 'list') bodyBlocks.push(`    <ul class="pc-list">\n${nat.items.map((it) => `      <li>${escapeHtml(it)}</li>`).join('\n')}\n    </ul>`);
+      else if (nat.kind === 'link') bodyBlocks.push(`    <p><a class="pc-link" href="${escapeHtml(nat.href)}" target="_blank" rel="noopener">${escapeHtml(nat.value)}</a></p>`);
+      else if (nat.kind === 'image') {
+        bodyBlocks.push(nat.value
+          ? `    <img class="pc-img" src="${escapeHtml(nat.value)}" alt="${escapeHtml(nat.alt)}" />`
+          : `    <div class="pc-img pc-img-ph" role="img" aria-label="${escapeHtml(nat.alt)}">🖼 ${escapeHtml(nat.alt)}</div>`);
+        if (!nat.value) warnings.push(`Line ${i + 1}: image ka URL nahi mila, placeholder dikhaya — Try: ek image lagao 'https://example.com/photo.jpg'`);
+      } else if (nat.kind === 'input') {
+        const fid = `field_${i}`;
+        bodyBlocks.push(`    <div class="pc-field">\n      <label for="${fid}">${escapeHtml(nat.value)}</label>\n      <input id="${fid}" type="text" placeholder="${escapeHtml(nat.value)}" />\n    </div>`);
+      } else if (nat.kind === 'button') {
+        btnCounter++;
+        const fnName = `pcBtnAction_${btnCounter}`;
+        customPlainJs.push(`function ${fnName}() {\n  pcNotify(${JSON.stringify(nat.message || nat.value + ' clicked!')});\n}`);
+        bodyBlocks.push(`    <div class="pc-actions">\n      <button class="pc-btn" type="button" onclick="${fnName}()">${escapeHtml(nat.value)}</button>\n    </div>`);
+      }
+      continue;
+    }
+
     // Raw HTML line or fallback paragraph
     flushCards();
     if (t.startsWith('<')) {
       bodyBlocks.push(`    ${raw}`);
     } else {
       bodyBlocks.push(`    <p class="pc-text">${escapeHtml(t)}</p>`);
+      warnings.push(`Line ${i + 1} samajh nahi aayi: "${t}" (text ki tarah dikhaya) — Try: ${WEB_HINT}`);
     }
   }
   flushCards();
@@ -1107,7 +1758,7 @@ function transpileWebsiteDSL(source) {
   const muted = isDark ? '#a1a1aa' : '#52525b';
   const border = isDark ? '#2e3138' : '#e4e4e7';
 
-  return `<!DOCTYPE html>
+  const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -1156,7 +1807,10 @@ function transpileWebsiteDSL(source) {
     .pc-divider { border: none; border-top: 1px solid var(--border); }
     .pc-footer { padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.85rem; }
     #pc-toast { position: fixed; right: 16px; bottom: 16px; background: #18181b; color: #ffffff; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--accent); font-size: 0.88rem; display: none; z-index: 9999; }
-${customCss.join('\n')}
+    .pc-link { color: var(--accent); font-weight: 600; }
+    .pc-img { max-width: 100%; border-radius: 10px; border: 1px solid var(--border); }
+    .pc-img-ph { display: flex; align-items: center; justify-content: center; min-height: 160px; background: var(--surface); color: var(--muted); }
+${bodyBg || bodyColor ? `    body { ${bodyBg ? `background: ${bodyBg};` : ''} ${bodyColor ? `color: ${bodyColor};` : ''} }\n${bodyColor ? `    .pc-text, .pc-sub, .pc-footer { color: ${bodyColor}; opacity: 0.88; }\n` : ''}` : ''}${customCss.join('\n')}
   </style>
 </head>
 <body>
@@ -1179,13 +1833,14 @@ ${compiledScript}
   </script>
 </body>
 </html>`;
+  return { html, warnings };
 }
 
 /**
  * Main Transpiler Entry Point
  * @param {string} source - PlainCode / Hinglish / English source text
  * @param {'html'|'python'|'javascript'|'cpp'|'java'} targetLang
- * @returns {{ code: string, targetLang: string, ext: string, warnings: string[] }}
+ * @returns {{ code: string, targetLang: string, ext: string, warnings: string[], unknownLines: {line: number, text: string}[] }}
  */
 export function transpileCode(source, targetLang = 'python') {
   const langKey = SUPPORTED_LANGUAGES[targetLang] ? targetLang : 'python';
@@ -1194,19 +1849,28 @@ export function transpileCode(source, targetLang = 'python') {
   let code = '';
 
   if (langKey === 'html') {
-    code = transpileWebsiteDSL(source);
+    const site = transpileWebsiteDSL(source);
+    code = site.html;
+    warnings.push(...site.warnings);
   } else {
     const ast = parseScriptAST(source);
+    warnings.push(...validateScriptAST(ast, langKey));
     if (langKey === 'python') code = emitPython(ast);
     else if (langKey === 'javascript') code = emitJavaScript(ast);
     else if (langKey === 'cpp') code = emitCpp(ast);
     else if (langKey === 'java') code = emitJava(ast);
   }
 
+  const unknownLines = warnings
+    .map((w) => w.match(/^Line (\d+)/))
+    .filter(Boolean)
+    .map((m) => ({ line: Number(m[1]), text: String(source || '').split('\n')[Number(m[1]) - 1].trim() }));
+
   return {
     code,
     targetLang: langKey,
     ext: meta.ext,
-    warnings
+    warnings,
+    unknownLines
   };
 }

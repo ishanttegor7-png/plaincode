@@ -5,7 +5,7 @@
 import { LocalStorageManager, inferLanguageFromPath } from './storage.js';
 import { transpileCode, SUPPORTED_LANGUAGES } from './transpiler.js';
 import { buildVirtualLocalhost, runPythonCode, runJavaScriptSandbox, exportWorkspaceZip } from './runners.js';
-import { loadByokConfig, saveByokConfig, clearByokConfig, BYOK_PROVIDERS, explainCodeWithBYOK } from './byok.js';
+import { loadByokConfig, saveByokConfig, clearByokConfig, BYOK_PROVIDERS, explainCodeWithBYOK, translateLinesWithBYOK } from './byok.js';
 import { renderStyleGuideHtml, downloadStyleGuidePDF, LANGUAGE_GUIDES } from './guide.js';
 
 const storage = new LocalStorageManager();
@@ -258,7 +258,7 @@ async function renderFileTree() {
     delBtn.textContent = '×';
     delBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (!confirm(`Delete folder "${folderName}" and all files inside it?`)) return;
+      if (!(await openConfirmModal({ title: 'Delete Folder', message: `Delete folder "${folderName}" and all files inside it?`, okLabel: 'Delete' }))) return;
       await storage.deleteFile(folderName);
       const remaining = (await storage.listFiles()).filter((x) => !x.path.endsWith('/.keep'));
       if (state.activeFile.startsWith(folderName + '/') && remaining[0]) {
@@ -306,7 +306,7 @@ function buildFileRow(file) {
   delBtn.textContent = '×';
   delBtn.addEventListener('click', async (e) => {
     e.stopPropagation();
-    if (!confirm(`Delete "${file.path}"?`)) return;
+    if (!(await openConfirmModal({ title: 'Delete File', message: `Delete "${file.path}"?`, okLabel: 'Delete' }))) return;
     await storage.deleteFile(file.path);
     const remaining = (await storage.listFiles()).filter((x) => !x.path.endsWith('/.keep'));
     if (file.path === state.activeFile && remaining[0]) {
@@ -427,6 +427,25 @@ async function refreshWebsitePreview() {
   setRunStatus('Live Preview Ready');
 }
 
+/**
+ * Prints transpiler warnings (lines that were not understood) to the terminal and
+ * shows the optional "AI se translate karo" button when the user has a saved BYOK key.
+ */
+function reportWarnings(compiled) {
+  const warnings = (compiled && compiled.warnings) || [];
+  state.lastUnknownLines = (compiled && compiled.unknownLines) || [];
+  const aiBtn = $('btn-ai-translate');
+  const hasKey = Boolean(loadByokConfig().apiKey);
+  if (aiBtn) aiBtn.classList.toggle('hidden', !(warnings.length && hasKey && state.lastUnknownLines.length));
+  if (!warnings.length) return 0;
+  appendTerminal(`[PlainCode] ${warnings.length} line(s) samajh nahi aayi:`);
+  for (const w of warnings) appendTerminal(`  ⚠ ${w}`);
+  if (!hasKey) {
+    appendTerminal('  Tip: Style Guide mein supported phrases dekhein. "API Keys (BYOK)" mein key save karke "AI se translate karo" bhi use kar sakte hain.');
+  }
+  return warnings.length;
+}
+
 async function runActiveCode() {
   const source = getEditorValue();
   await storage.writeFile(state.activeFile, source);
@@ -439,13 +458,24 @@ async function runActiveCode() {
   if (lang === 'html') {
     appendTerminal('[Virtual Localhost] Bundling HTML/CSS/JS to Blob URL...', true);
     await refreshWebsitePreview();
-    appendTerminal('[Virtual Localhost] Live preview mounted successfully.');
-    return { ok: true, mode: 'website', blobUrl: state.lastBlobUrl };
+    const isWebsiteSource = !(state.activeFile.endsWith('.css') || (state.activeFile.endsWith('.js') && !state.activeFile.endsWith('.plain')));
+    const warnCount = isWebsiteSource ? reportWarnings(compiled) : reportWarnings(null);
+    if (warnCount) {
+      appendTerminal(`[Virtual Localhost] Live preview mounted with ${warnCount} warning(s) — upar wali lines theek karein.`);
+      setRunStatus(`Preview (${warnCount} warning${warnCount > 1 ? 's' : ''})`);
+    } else {
+      appendTerminal('[Virtual Localhost] Live preview mounted successfully.');
+    }
+    return { ok: true, mode: 'website', blobUrl: state.lastBlobUrl, warnings: compiled.warnings || [] };
   }
+
+  const scriptWarnCount = (compiled.warnings || []).length;
+  const warnSuffix = scriptWarnCount ? `, ${scriptWarnCount} warning${scriptWarnCount > 1 ? 's' : ''}` : '';
 
   if (lang === 'python') {
     setRunStatus('Running Python...');
     appendTerminal('[Python / Pyodide] Preparing execution...', true);
+    reportWarnings(compiled);
     try {
       const res = await runPythonCode(compiled.code, (msg) => {
         appendTerminal(`[Pyodide] ${msg}`);
@@ -453,7 +483,8 @@ async function runActiveCode() {
       if (res.ok) {
         appendTerminal(res.output);
         appendTerminal(`\n[Finished in ${res.durationMs}ms]`);
-        setRunStatus(`Python OK (${res.durationMs}ms)`);
+        setRunStatus(`Python OK (${res.durationMs}ms${warnSuffix})`);
+        if (scriptWarnCount) appendTerminal(`[PlainCode] Program chala, lekin ${scriptWarnCount} line(s) skip hui (upar dekhein).`);
       } else {
         if (res.output) appendTerminal(res.output);
         appendTerminal(`\n[Python Error]\n${res.error}`);
@@ -470,11 +501,13 @@ async function runActiveCode() {
   if (lang === 'javascript') {
     setRunStatus('Running JS...');
     appendTerminal('[JavaScript Sandbox] Executing...', true);
+    reportWarnings(compiled);
     const res = await runJavaScriptSandbox(compiled.code);
     if (res.ok) {
       appendTerminal(res.output);
       appendTerminal(`\n[Finished in ${res.durationMs}ms]`);
-      setRunStatus(`JS OK (${res.durationMs}ms)`);
+      setRunStatus(`JS OK (${res.durationMs}ms${warnSuffix})`);
+      if (scriptWarnCount) appendTerminal(`[PlainCode] Program chala, lekin ${scriptWarnCount} line(s) skip hui (upar dekhein).`);
     } else {
       if (res.output) appendTerminal(res.output);
       appendTerminal(`\n[Runtime Error] ${res.error}`);
@@ -496,6 +529,7 @@ async function runActiveCode() {
       `-> Local Terminal Compile Command:\n   ${cmdHint}`,
     true
   );
+  reportWarnings(compiled);
   return { ok: true, mode: 'compiled', code: compiled.code };
 }
 
@@ -590,6 +624,9 @@ function mountStyleGuide(tabKey = state.guideTab) {
     btn.addEventListener('click', () => mountStyleGuide(btn.dataset.guideTab));
   });
 
+  const closeBtn = $('btn-close-guide');
+  if (closeBtn) closeBtn.addEventListener('click', () => switchRightTab('preview'));
+
   const pdfBtn = $('btn-download-guide-pdf');
   if (pdfBtn) {
     pdfBtn.addEventListener('click', () => {
@@ -625,6 +662,30 @@ function closeModal(id) {
   $(id).classList.add('hidden');
 }
 
+function openConfirmModal({ title = 'Confirm', message, okLabel = 'OK' }) {
+  return new Promise((resolve) => {
+    $('modal-confirm-title').textContent = title;
+    $('modal-confirm-message').textContent = message;
+    $('btn-confirm-ok').textContent = okLabel;
+    openModal('modal-confirm');
+    setTimeout(() => $('btn-confirm-ok').focus(), 30);
+    const finish = (val) => {
+      $('btn-confirm-ok').removeEventListener('click', onOk);
+      $('btn-confirm-cancel').removeEventListener('click', onCancel);
+      $('btn-confirm-x').removeEventListener('click', onCancel);
+      state.pendingConfirm = null;
+      closeModal('modal-confirm');
+      resolve(val);
+    };
+    const onOk = () => finish(true);
+    const onCancel = () => finish(false);
+    state.pendingConfirm = onCancel;
+    $('btn-confirm-ok').addEventListener('click', onOk);
+    $('btn-confirm-cancel').addEventListener('click', onCancel);
+    $('btn-confirm-x').addEventListener('click', onCancel);
+  });
+}
+
 function openPromptModal({ title, label, placeholder, defaultValue = '' }) {
   return new Promise((resolve) => {
     $('modal-prompt-title').textContent = title;
@@ -658,7 +719,7 @@ function openPromptModal({ title, label, placeholder, defaultValue = '' }) {
 
 function registerPlainCodeCore() {
   const core = {
-    version: '1.0.0',
+    version: '1.1.0',
     mcpReady: true,
     capabilities: [
       'local-indexeddb-storage',
@@ -704,7 +765,7 @@ function registerPlainCodeCore() {
       updateUIForTargetLang();
       return lang;
     },
-    getVersion: () => '1.0.0'
+    getVersion: () => core.version
   };
 
   window.PlainCodeCore = Object.freeze(core);
@@ -745,6 +806,14 @@ function bindEvents() {
     updateTranspiledView(getEditorValue());
     updateUIForTargetLang();
     mountStyleGuide(lang);
+
+    const fileLang = inferLanguageFromPath(state.activeFile);
+    if (fileLang && fileLang !== lang) {
+      appendTerminal(
+        `[Target] ${SUPPORTED_LANGUAGES[lang].label} select hua, lekin "${state.activeFile}" ek ${SUPPORTED_LANGUAGES[fileLang].shortLabel} file hai. ` +
+          'Style Guide mein "Load Example in Editor" dabayein ya +File se naya .plain file banayein.'
+      );
+    }
 
     if (lang === 'html' && $('chk-auto-refresh').checked) {
       await refreshWebsitePreview();
@@ -831,6 +900,43 @@ function bindEvents() {
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));
   });
+
+  // Esc closes the top-most open modal, or the Style Guide panel
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const open = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)'));
+    if (open.length) {
+      const top = open[open.length - 1];
+      if (top.id === 'modal-confirm' && state.pendingConfirm) state.pendingConfirm();
+      else closeModal(top.id);
+      e.preventDefault();
+      return;
+    }
+    const guide = $('panel-guide');
+    if (guide && guide.classList.contains('active')) {
+      switchRightTab('preview');
+      e.preventDefault();
+    }
+  });
+
+  // Optional AI fallback for lines the offline transpiler did not understand (BYOK only)
+  const aiBtn = $('btn-ai-translate');
+  if (aiBtn) {
+    aiBtn.addEventListener('click', async () => {
+      const lines = state.lastUnknownLines || [];
+      if (!lines.length) return;
+      setRunStatus('AI translating...');
+      appendTerminal('[AI se translate] Samajh na aayi lines ko PlainCode mein badal rahe hain...');
+      try {
+        const res = await translateLinesWithBYOK(lines, state.targetLang);
+        appendTerminal(`[AI se translate — ${res.mode.toUpperCase()} (${res.model})] Yeh lines editor mein paste karke dobara Run karein:\n\n${res.text}`);
+        setRunStatus('AI Suggestion Ready');
+      } catch (err) {
+        appendTerminal(`[BYOK Error] ${err.message}`);
+        setRunStatus('API Error');
+      }
+    });
+  }
 
   // Right tabs & Mobile tabs
   document.querySelectorAll('.right-tab').forEach((btn) => {
@@ -926,7 +1032,7 @@ function bindEvents() {
   });
 
   $('btn-reset-workspace').addEventListener('click', async () => {
-    if (!confirm('Reset workspace back to default starter files?')) return;
+    if (!(await openConfirmModal({ title: 'Reset Workspace', message: 'Reset workspace back to default starter files?', okLabel: 'Reset' }))) return;
     await storage.resetWorkspace();
     await openFile('website/index.plain');
     appendTerminal('[Workspace] Reset to starter demo files.', true);
