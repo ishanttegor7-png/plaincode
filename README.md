@@ -60,6 +60,12 @@ plaincode/
 ├── tests/
 │   ├── transpiler.test.mjs     # Node.js unit test suite
 │   └── natural-hinglish.test.mjs # Natural Hinglish + brace-block tests (runs python3 on Python output)
+├── mcp/
+│   ├── server.js               # plaincode-mcp: local MCP server (stdio + Streamable HTTP)
+│   ├── lib/core.js             # Node-side tools (reuses src/transpiler.js, byok.js offline explain, guide.js)
+│   ├── test/client.test.mjs    # SDK client end-to-end test (stdio + HTTP)
+│   └── README.md               # Termux steps + config for every MCP client
+├── package.json                # ESM marker + `plaincode-mcp` bin (for npx / npm install -g)
 ├── LICENSE                     # MIT License
 └── _headers                    # Security & cache headers for static deployment
 ```
@@ -105,6 +111,27 @@ await window.PlainCodeCore.runPreview();
 // Export complete workspace ZIP
 await window.PlainCodeCore.exportZip('my-plaincode-app');
 ```
+
+---
+
+## 🤖 MCP Server (`plaincode-mcp`) — kisi bhi AI agent ke liye
+
+PlainCode ab ek **real local MCP server** ke saath aata hai (`mcp/` folder). Gemini CLI, Google Antigravity, Claude Code, Cursor, VS Code Copilot, Windsurf, Cline, Codex CLI jaise agents isse PlainCode ko transpile, run (Python/JS), explain aur workspace files manage kar sakte hain. 100% offline, koi API key nahi.
+
+Termux (phone) mein:
+
+```bash
+pkg install nodejs git python
+git clone https://github.com/ishanttegor7-png/plaincode.git
+cd plaincode/mcp && npm install
+node server.js --help
+```
+
+- stdio (default): `node $HOME/plaincode/mcp/server.js`
+- HTTP: `node $HOME/plaincode/mcp/server.js --http --port 3333` → `http://127.0.0.1:3333/mcp`
+
+Tools: `transpile`, `run`, `explain`, `style_guide`, `list_files`, `read_file`, `write_file`, `delete_file`, `export_zip`.
+Har client ka ready config (aur kya test hua) 👉 [mcp/README.md](mcp/README.md)
 
 ---
 

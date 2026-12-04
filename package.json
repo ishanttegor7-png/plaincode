@@ -1,0 +1,33 @@
+{
+  "name": "plaincode-ide",
+  "version": "1.1.0",
+  "private": true,
+  "description": "PlainCode IDE — write code in Hinglish / plain English. Includes plaincode-mcp, a local MCP server.",
+  "type": "module",
+  "bin": {
+    "plaincode-mcp": "mcp/server.js"
+  },
+  "files": [
+    "src/",
+    "mcp/server.js",
+    "mcp/lib/",
+    "mcp/README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "mcp": "node mcp/server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "author": "Tech Ishant",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ishanttegor7-png/plaincode.git"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

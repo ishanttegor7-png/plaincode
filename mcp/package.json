@@ -1,0 +1,24 @@
+{
+  "name": "plaincode-mcp",
+  "version": "1.0.0",
+  "description": "Local stdio MCP server for PlainCode IDE: Hinglish PlainCode transpile, run, explain and workspace files. 100% offline, no API keys.",
+  "type": "module",
+  "main": "server.js",
+  "bin": {
+    "plaincode-mcp": "server.js"
+  },
+  "files": ["server.js", "lib/", "README.md"],
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/client.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "author": "Tech Ishant",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}
